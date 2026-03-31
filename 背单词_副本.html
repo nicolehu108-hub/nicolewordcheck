@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>班级单词打卡系统（终极版）</title>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { getFirestore, collection, addDoc, getDocs, query, where } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+// ===== Firebase配置（已补全）=====
+const firebaseConfig = {
+  apiKey: "xxx",
+  authDomain: "xxx",
+  projectId: "xxx",
+  storageBucket: "xxx.appspot.com",
+  appId: "1:xxxx:web:xxxx"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+
+// ===== 词库 =====
+let words = [
+{English:"abandon", 中文:"放弃"},
+{English:"achieve", 中文:"达到"},
+{English:"benefit", 中文:"好处"},
+{English:"confirm", 中文:"确认"}
+];
+
+let current, score=0, total=0, username="";
+
+// ===== 开始 =====
+window.start = function(){
+  username = document.getElementById("name").value.trim();
+  if(!username){ alert("请输入姓名"); return; }
+  score=0; total=0;
+  next();
+}
+
+// ===== 出题 =====
+function next(){
+  current = words[Math.floor(Math.random()*words.length)];
+  let options = shuffle([current.中文, ...getOptions()]);
+
+  let html = `
+  <h3 onclick="speak('${current.English}')">${current.English} 🔊</h3>
+  <div id="options">
+  `;
+
+  options.forEach(o=>{
+    html += `<button onclick="check('${o}', this)">${o}</button>`;
+  });
+
+  html += `</div><p id="result"></p><p>第 ${total+1} / 10 题</p>`;
+
+  document.getElementById("quiz").innerHTML = html;
+}
+
+// ===== 发音 =====
+window.speak = function(word){
+  let utter = new SpeechSynthesisUtterance(word);
+  utter.lang = "en-US";
+  speechSynthesis.speak(utter);
+}
+
+// ===== 判断 =====
+window.check = function(ans, btn){
+  total++;
+  let buttons = document.querySelectorAll("#options button");
+  buttons.forEach(b => b.disabled = true);
+
+  if(ans === current.中文){
+    score++;
+    btn.style.backgroundColor = "#4CAF50";
+    document.getElementById("result").innerHTML = "✅ 正确";
+    setTimeout(next, 800);
+
+  } else {
+    btn.style.backgroundColor = "#f44336";
+
+    buttons.forEach(b=>{
+      if(b.innerText === current.中文){
+        b.style.backgroundColor = "#4CAF50";
+      }
+    });
+
+    document.getElementById("result").innerHTML = `❌ 正确答案：${current.中文}`;
+    setTimeout(next, 1200);
+  }
+
+  if(total >= 10){
+    setTimeout(finish, 1300);
+  }
+}
+
+// ===== 连续打卡 =====
+async function getStreak(){
+  const q = query(collection(db,"records"), where("name","==",username));
+  const snapshot = await getDocs(q);
+
+  let dates = snapshot.docs.map(d=> new Date(d.data().time).toDateString());
+
+  let unique = [...new Set(dates)].sort((a,b)=> new Date(b)-new Date(a));
+
+  let streak = 0;
+  let today = new Date();
+
+  for(let i=0;i<unique.length;i++){
+    let d = new Date(unique[i]);
+    let diff = Math.floor((today - d)/86400000);
+
+    if(diff === i){
+      streak++;
+    }else{
+      break;
+    }
+  }
+  return streak;
+}
+
+// ===== 完成 =====
+async function finish(){
+  let accuracy = Math.round(score/total*100);
+
+  await addDoc(collection(db, "records"), {
+    name: username,
+    accuracy,
+    time: new Date().toISOString()
+  });
+
+  let streak = await getStreak();
+
+  document.getElementById("quiz").innerHTML = `
+  <h3>🎉 打卡完成</h3>
+  <p>正确率：${accuracy}%</p>
+  <p>🔥 连续打卡：${streak}天</p>
+  <button onclick="showRank()">排行榜</button>
+  <button onclick="showAdmin()">老师后台</button>
+  `;
+}
+
+// ===== 排行榜 =====
+window.showRank = async function(){
+  const querySnapshot = await getDocs(collection(db, "records"));
+  let data = [];
+  querySnapshot.forEach(doc => data.push(doc.data()));
+
+  data.sort((a,b)=>b.accuracy - a.accuracy);
+
+  let html = "<h3>🏆 排行榜</h3>";
+  data.slice(0,20).forEach(d=>{
+    html += `<p>${d.name} - ${d.accuracy}%</p>`;
+  });
+
+  document.getElementById("quiz").innerHTML = html;
+}
+
+// ===== 老师后台 =====
+window.showAdmin = async function(){
+  const querySnapshot = await getDocs(collection(db, "records"));
+  let data = [];
+  querySnapshot.forEach(doc => data.push(doc.data()));
+
+  let totalPeople = new Set(data.map(d=>d.name)).size;
+  let avg = Math.round(data.reduce((s,d)=>s+d.accuracy,0)/data.length || 0);
+
+  let html = `
+  <h3>📊 班主任数据面板</h3>
+  <p>👥 总人数：${totalPeople}</p>
+  <p>📈 平均正确率：${avg}%</p>
+  <button onclick="exportExcel()">导出Excel</button>
+  <hr>
+  `;
+
+  data.forEach(d=>{
+    html += `<p>${d.name} | ${d.accuracy}% | ${new Date(d.time).toLocaleString()}</p>`;
+  });
+
+  document.getElementById("quiz").innerHTML = html;
+}
+
+// ===== 导出 =====
+window.exportExcel = async function(){
+  const querySnapshot = await getDocs(collection(db, "records"));
+  let data = [];
+  querySnapshot.forEach(doc => data.push(doc.data()));
+
+  let csv = "姓名,正确率,时间\n";
+  data.forEach(d=>{
+    csv += `${d.name},${d.accuracy},${d.time}\n`;
+  });
+
+  let blob = new Blob([csv]);
+  let a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "班级数据.csv";
+  a.click();
+}
+
+// ===== 工具 =====
+function shuffle(arr){
+  return arr.sort(()=>Math.random()-0.5);
+}
+
+</script>
+
+<style>
+body { font-family: sans-serif; padding: 15px; }
+button {
+  margin: 5px;
+  padding: 12px;
+  width: 100%;
+  border-radius: 10px;
+  border: none;
+  background: #eee;
+}
+button:active { transform: scale(0.95); }
+h3 { cursor: pointer; }
+</style>
+
+</head>
+
+<body>
+
+<h2>📚 单词打卡系统（终极版）</h2>
+
+<input id="name" placeholder="请输入姓名">
+<button onclick="start()">开始打卡</button>
+
+<div id="quiz"></div>
+
+</body>
+</html>
